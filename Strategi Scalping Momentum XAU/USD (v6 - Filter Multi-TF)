@@ -1,0 +1,161 @@
+// © 2025 Dibuat oleh Rendy Renaldy
+//@version=6
+// NAMA: Strategi Scalping Momentum XAU/USD (v6 - Filter Multi-TF)
+// DESKRIPSI:
+// Versi ini menambahkan filter tren M15 untuk konfirmasi berlapis (H1, M15, M5).
+// PERUBAHAN UTAMA:
+// 1. Filter Tren M15 Ditambahkan: Menggunakan EMA pada timeframe 15 menit sebagai filter tren menengah.
+// 2. Filter Fleksibel: Filter H1 dan M15 kini dapat diaktifkan/dinonaktifkan secara individual.
+// 3. Kondisi Entri Diperbarui: Sinyal kini harus selaras dengan semua filter tren yang aktif.
+
+strategy("Strategi Scalping Momentum XAU/USD (v6 - Filter Multi-TF)",
+     overlay=true,
+     initial_capital=10000,
+     commission_value=0.04,
+     slippage=2,
+     default_qty_type=strategy.fixed,
+     process_orders_on_close=true)
+
+// =============================================================================
+//                           1. INPUT PENGGUNA
+// =============================================================================
+grp_signal = "1. Konfigurasi Sinyal Momentum Candle"
+inp_atr_len = input.int(14, "Panjang ATR", group=grp_signal)
+inp_atr_multiplier = input.float(0.85, "Pengali Badan ATR", step=0.05, group=grp_signal)
+inp_wick_ratio_max = input.float(0.40, "Rasio Sumbu Maksimum", step=0.05, group=grp_signal)
+
+grp_filters = "2. Filter Tren & Momentum"
+use_h1_filter = input.bool(true, "Gunakan Filter Tren H1?", group=grp_filters)
+inp_ema_fast_h1 = input.int(50, "Panjang EMA Cepat (H1)", group=grp_filters)
+inp_ema_slow_h1 = input.int(200, "Panjang EMA Lambat (H1)", group=grp_filters)
+// PENAMBAHAN: Input untuk filter M15
+use_m15_filter = input.bool(true, "Gunakan Filter Tren M15?", group=grp_filters)
+inp_ema_len_m15 = input.int(50, "Panjang EMA (M15)", group=grp_filters)
+inp_ema_len_m5 = input.int(50, "Panjang EMA (M5)", group=grp_filters)
+inp_macd_fast = input.int(12, "Panjang MACD Cepat", group=grp_filters)
+inp_macd_slow = input.int(26, "Panjang MACD Lambat", group=grp_filters)
+inp_macd_signal = input.int(9, "Panjang Sinyal MACD", group=grp_filters)
+inp_stoch_k = input.int(5, "Panjang Stochastic %K", group=grp_filters)
+inp_stoch_smooth_k = input.int(3, "Penghalusan %K", group=grp_filters)
+inp_stoch_d = input.int(3, "Panjang %D", group=grp_filters)
+inp_stoch_ob = input.int(80, "Level Overbought", group=grp_filters)
+inp_stoch_os = input.int(20, "Level Oversold", group=grp_filters)
+
+grp_risk = "3. Manajemen Risiko & Keuntungan"
+inp_risk_percent = input.float(1.0, "Risiko per Perdagangan (%)", minval=0.1, step=0.1, group=grp_risk)
+inp_sl_atr_multiplier = input.float(1.5, "Pengali Stop Loss ATR", step=0.1, group=grp_risk)
+inp_rr_tp1 = input.float(1.5, "Rasio R:R untuk TP1", step=0.1, group=grp_risk)
+inp_trail_ema_len = input.int(20, "Panjang EMA untuk Trailing Stop", group=grp_risk)
+
+// =============================================================================
+//                           2. PERHITUNGAN INDIKATOR
+// =============================================================================
+[ema50_h1, ema200_h1] = request.security(syminfo.tickerid, "60", [ta.ema(close, inp_ema_fast_h1), ta.ema(close, inp_ema_slow_h1)])
+// PENAMBAHAN: Mengambil data EMA dari timeframe M15
+ema50_m15 = request.security(syminfo.tickerid, "15", ta.ema(close, inp_ema_len_m15))
+ema50_m5 = ta.ema(close, inp_ema_len_m5)
+atr_val = ta.atr(inp_atr_len)
+[macd_line, signal_line, macd_hist] = ta.macd(close, inp_macd_fast, inp_macd_slow, inp_macd_signal)
+stoch_k = ta.sma(ta.stoch(close, high, low, inp_stoch_k), inp_stoch_smooth_k)
+trailing_ema = ta.ema(close, inp_trail_ema_len)
+
+// =============================================================================
+//                           3. LOGIKA STRATEGI
+// =============================================================================
+body_size = math.abs(close - open)
+total_range = high - low
+wick_ratio = total_range > 0 ? (total_range - body_size) / total_range : 0
+
+is_momentum_candle = body_size >= atr_val * inp_atr_multiplier and wick_ratio <= inp_wick_ratio_max
+is_bull_mom_candle = close > open and is_momentum_candle
+is_bear_mom_candle = close < open and is_momentum_candle
+
+// -- Kondisi Filter --
+is_bull_trend_h1 = ema50_h1 > ema200_h1 and close > ema50_h1
+is_bear_trend_h1 = ema50_h1 < ema200_h1 and close < ema200_h1
+// PENAMBAHAN: Logika untuk filter M15
+is_bull_trend_m15 = close > ema50_m15
+is_bear_trend_m15 = close < ema50_m15
+is_bull_trend_m5 = close > ema50_m5
+is_bear_trend_m5 = close < ema50_m5
+
+is_macd_bull = macd_hist > 0
+is_macd_bear = macd_hist < 0
+is_stoch_ok_for_long = stoch_k <= inp_stoch_ob
+is_stoch_ok_for_short = stoch_k >= inp_stoch_os
+
+// PERUBAHAN: Kondisi entri sekarang memeriksa semua filter yang aktif
+long_condition = (not use_h1_filter or is_bull_trend_h1) and (not use_m15_filter or is_bull_trend_m15) and is_bull_trend_m5 and is_bull_mom_candle and is_macd_bull and is_stoch_ok_for_long
+short_condition = (not use_h1_filter or is_bear_trend_h1) and (not use_m15_filter or is_bear_trend_m15) and is_bear_trend_m5 and is_bear_mom_candle and is_macd_bear and is_stoch_ok_for_short
+
+// =============================================================================
+//                           4. MANAJEMEN RISIKO & EKSEKUSI
+// =============================================================================
+var float entry_price = na
+var float stop_loss_price = na
+var float take_profit_1_price = na
+var bool tp1_is_hit = false
+
+// --- LOGIKA ENTRI ---
+if long_condition and strategy.opentrades == 0
+    sl_price = low - atr_val * inp_sl_atr_multiplier
+    risk_distance = high - sl_price
+    tp1_price = high + risk_distance * inp_rr_tp1
+    pos_size = (strategy.equity * inp_risk_percent / 100) / (risk_distance * syminfo.pointvalue)
+
+    strategy.entry("Long", strategy.long, qty=pos_size, stop=high + syminfo.mintick)
+    entry_price := high + syminfo.mintick
+    stop_loss_price := sl_price
+    take_profit_1_price := tp1_price
+    tp1_is_hit := false
+
+if short_condition and strategy.opentrades == 0
+    sl_price = high + atr_val * inp_sl_atr_multiplier
+    risk_distance = sl_price - low
+    tp1_price = low - risk_distance * inp_rr_tp1
+    pos_size = (strategy.equity * inp_risk_percent / 100) / (risk_distance * syminfo.pointvalue)
+
+    strategy.entry("Short", strategy.short, qty=pos_size, stop=low - syminfo.mintick)
+    entry_price := low - syminfo.mintick
+    stop_loss_price := sl_price
+    take_profit_1_price := tp1_price
+    tp1_is_hit := false
+
+// --- LOGIKA EXIT HIBRIDA ---
+if strategy.position_size != 0
+    // Cek jika TP1 tercapai
+    if not tp1_is_hit
+        if (strategy.position_size > 0 and high >= take_profit_1_price) or (strategy.position_size < 0 and low <= take_profit_1_price)
+            strategy.close(strategy.opentrades.entry_id(0), qty_percent=50, comment="TP1 Hit")
+            tp1_is_hit := true
+
+    // Manajemen Stop Loss
+    if tp1_is_hit // Jika TP1 sudah tercapai, trail sisa posisi
+        new_stop = 0.0
+        if strategy.position_size > 0
+            new_stop := math.max(entry_price, trailing_ema)
+        if strategy.position_size < 0
+            new_stop := math.min(entry_price, trailing_ema)
+        strategy.exit("Trail/BE", stop=new_stop)
+    else // Jika TP1 belum tercapai, gunakan SL awal
+        strategy.exit("Initial SL", stop=stop_loss_price)
+
+// Reset state saat tidak ada posisi terbuka
+if strategy.opentrades == 0
+    tp1_is_hit := false
+
+// =============================================================================
+//                           5. VISUALISASI PADA GRAFIK
+// =============================================================================
+plot(ema50_h1, "EMA 50 H1", color.new(color.blue, 40), 2, display=use_h1_filter ? display.all : display.none)
+plot(ema200_h1, "EMA 200 H1", color.new(color.red, 40), 2, display=use_h1_filter ? display.all : display.none)
+// PENAMBAHAN: Menampilkan plot untuk EMA M15
+plot(ema50_m15, "EMA 50 M15", color.new(color.purple, 30), 2, display=use_m15_filter ? display.all : display.none)
+plot(ema50_m5, "EMA 50 M5", color.new(color.teal, 20), 2)
+plot(trailing_ema, "Trailing EMA", color.new(color.orange, 50))
+
+if long_condition
+    label.new(bar_index, low, "BUY", color=color.new(color.green, 20), textcolor=color.white, style=label.style_label_up, yloc=yloc.belowbar)
+
+if short_condition
+    label.new(bar_index, high, "SELL", color=color.new(color.maroon, 20), textcolor=color.white, style=label.style_label_down, yloc=yloc.abovebar)
